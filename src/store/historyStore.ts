@@ -12,6 +12,7 @@ export interface HistoryItem {
   media_type: string
   size: string
   created_at: string
+  favorite?: boolean
 }
 
 const STORAGE_KEY = 'vidvi_download_history'
@@ -57,10 +58,18 @@ export const useHistoryStore = defineStore('history', () => {
     saveToStorage(items.value)
   }
 
+  function toggleFavorite(id: number) {
+    const target = items.value.find(i => i.id === id)
+    if (target) {
+      target.favorite = !target.favorite
+      saveToStorage(items.value)
+    }
+  }
+
   function clearAll() {
     items.value = []
     saveToStorage(items.value)
   }
 
-  return { items, addItem, removeItem, clearAll }
+  return { items, addItem, removeItem, toggleFavorite, clearAll }
 })

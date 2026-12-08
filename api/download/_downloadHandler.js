@@ -9,8 +9,13 @@ import {
   handleTwitter,
   handleTikTok,
 } from '../_lib/helpers.js';
+import {
+  handlePinterest,
+  handleSoundCloud,
+  handleReddit,
+} from '../_lib/moriScrapers.js';
 
-const SUPPORTED_PLATFORMS = ['capcut', 'spotify', 'tiktok', 'youtube', 'instagram', 'facebook', 'twitter'];
+const SUPPORTED_PLATFORMS = ['capcut', 'spotify', 'tiktok', 'youtube', 'instagram', 'facebook', 'twitter', 'pinterest', 'soundcloud', 'reddit'];
 
 export default async function handler(req, res) {
   // CORS headers
@@ -111,6 +116,21 @@ export default async function handler(req, res) {
     // ── Twitter ──
     else if (platform === 'twitter') {
       result = await handleTwitter(resolvedUrl);
+    }
+
+    // ── Pinterest (from Mori) ──
+    else if (platform === 'pinterest') {
+      result = await handlePinterest(resolvedUrl);
+    }
+
+    // ── SoundCloud (from Mori) ──
+    else if (platform === 'soundcloud') {
+      result = await handleSoundCloud(resolvedUrl);
+    }
+
+    // ── Reddit (from Mori) ──
+    else if (platform === 'reddit') {
+      result = await handleReddit(resolvedUrl);
     }
 
     return res.status(200).json({ status: true, result });

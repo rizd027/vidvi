@@ -8,6 +8,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { existsSync } from 'fs';
 import { Readable } from 'stream';
+import { handlePinterest, handleSoundCloud, handleReddit } from './api/_lib/moriScrapers.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -90,6 +91,9 @@ const messages = {
     invalidInstagramUrl: 'Please provide a valid Instagram post, reel or video link.',
     invalidFacebookUrl: 'Please provide a valid Facebook video link.',
     invalidTwitterUrl: 'Please provide a valid Twitter/X post link.',
+    invalidPinterestUrl: 'Please provide a valid Pinterest pin link.',
+    invalidSoundcloudUrl: 'Please provide a valid SoundCloud track link.',
+    invalidRedditUrl: 'Please provide a valid Reddit post link.',
     fetchFailed: 'Failed to fetch media. Please try a different link.',
   },
   id: {
@@ -106,6 +110,9 @@ const messages = {
     invalidInstagramUrl: 'Harap berikan tautan postingan, reel, atau video Instagram yang valid.',
     invalidFacebookUrl: 'Harap berikan tautan video Facebook yang valid.',
     invalidTwitterUrl: 'Harap berikan tautan postingan Twitter/X yang valid.',
+    invalidPinterestUrl: 'Harap berikan tautan pin Pinterest yang valid.',
+    invalidSoundcloudUrl: 'Harap berikan tautan lagu SoundCloud yang valid.',
+    invalidRedditUrl: 'Harap berikan tautan postingan Reddit yang valid.',
     fetchFailed: 'Gagal mengambil media. Silakan coba tautan lain.',
   }
 };
@@ -114,7 +121,7 @@ const messages = {
 async function resolveUrl(url) {
   try {
     const urlLower = url.toLowerCase();
-    const needsResolve = ['tiktok.com', 'capcut.com', 'capcut.net', 'youtu.be', 'fb.watch', 't.co'].some(d => urlLower.includes(d));
+    const needsResolve = ['tiktok.com', 'capcut.com', 'capcut.net', 'youtu.be', 'fb.watch', 't.co', 'pin.it', 'on.soundcloud.com', 'redd.it'].some(d => urlLower.includes(d));
     if (!needsResolve) return url;
 
     let res = await fetch(url, {
@@ -190,6 +197,21 @@ function validateUrl(platform, url, lang = 'id') {
       if (!isTw) return t.invalidTwitterUrl;
       if (u.includes('t.co')) return null;
       if (!u.includes('/status/')) return t.invalidTwitterUrl;
+      return null;
+    }
+    case 'pinterest': {
+      const isPin = u.includes('pinterest.') || u.includes('pin.it');
+      if (!isPin) return t.invalidPinterestUrl;
+      return null;
+    }
+    case 'soundcloud': {
+      const isSc = u.includes('soundcloud.com') || u.includes('on.soundcloud.com');
+      if (!isSc) return t.invalidSoundcloudUrl;
+      return null;
+    }
+    case 'reddit': {
+      const isRd = u.includes('reddit.com') || u.includes('redd.it');
+      if (!isRd) return t.invalidRedditUrl;
       return null;
     }
     default:
@@ -700,7 +722,7 @@ async function handleTikTok(url, resolvedUrl, lang) {
 }
 
 // ─── Main Download Route ───────────────────────────────────────────────────
-const SUPPORTED_PLATFORMS = ['capcut', 'spotify', 'tiktok', 'youtube', 'instagram', 'facebook', 'twitter'];
+const SUPPORTED_PLATFORMS = ['capcut', 'spotify', 'tiktok', 'youtube', 'instagram', 'facebook', 'twitter', 'pinterest', 'soundcloud', 'reddit'];
 
 app.get('/api/download/:platform', async (req, res) => {
   const { platform } = req.params;
@@ -801,6 +823,27 @@ app.get('/api/download/:platform', async (req, res) => {
       result = twResult;
       dbTitle = result.title; dbThumbnail = result.thumbnail || '';
       dbDownloadUrl = result.videoUrl; dbDuration = result.duration?.toString() || ''; mediaType = 'video';
+    }
+
+    // ── Pinterest (from Mori) ──
+    else if (platform === 'pinterest') {
+      result = await handlePinterest(resolvedUrl);
+      dbTitle = result.title; dbThumbnail = result.thumbnail || '';
+      dbDownloadUrl = result.videoUrl || (result.images?.[0] ?? '');
+    }
+
+    // ── SoundCloud (from Mori) ──
+    else if (platform === 'soundcloud') {
+      result = await handleSoundCloud(resolvedUrl);
+      dbTitle = result.title; dbThumbnail = result.thumbnail || '';
+      dbDownloadUrl = result.downloadUrl; dbDuration = result.duration?.toString() || ''; mediaType = 'audio';
+    }
+
+    // ── Reddit (from Mori) ──
+    else if (platform === 'reddit') {
+      result = await handleReddit(resolvedUrl);
+      dbTitle = result.title; dbThumbnail = result.thumbnail || '';
+      dbDownloadUrl = result.videoUrl; mediaType = 'video';
     }
 
     // History is tracked client-side (localStorage via historyStore) to avoid duplication.

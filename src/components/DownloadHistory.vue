@@ -12,13 +12,17 @@ const appStore = useAppStore()
 const historyStore = useHistoryStore()
 
 // Filter options
-const activeFilter = ref<'all' | 'spotify' | 'tiktok' | 'capcut' | 'youtube' | 'instagram' | 'facebook' | 'twitter'>('all')
+const activeFilter = ref<'all' | 'favorites' | 'spotify' | 'tiktok' | 'capcut' | 'youtube' | 'instagram' | 'facebook' | 'twitter' | 'pinterest' | 'soundcloud' | 'reddit'>('all')
 const searchQuery = ref('')
+
+const favoriteCount = computed(() => historyStore.items.filter(i => i.favorite).length)
 
 // Filtered and searched list
 const filteredHistory = computed(() => {
   return historyStore.items.filter((item: HistoryItem) => {
-    const matchesPlatform = activeFilter.value === 'all' || item.platform === activeFilter.value
+    const matchesPlatform =
+      activeFilter.value === 'all' ||
+      (activeFilter.value === 'favorites' ? !!item.favorite : item.platform === activeFilter.value)
     const titleText = (item.title || '').toLowerCase()
     const urlText = (item.url || '').toLowerCase()
     const query = searchQuery.value.toLowerCase().trim()
@@ -31,13 +35,18 @@ const handleClearAll = () => {
   dialog.warning({
     title: t('clearHistory'),
     content: t('confirmClear'),
-    positiveText: t('next'),
-    negativeText: t('back'),
+    positiveText: t('confirmDeleteBtn'),
+    negativeText: t('cancelBtn'),
     onPositiveClick: () => {
       historyStore.clearAll()
       message.success(t('clearSuccess'))
     }
   })
+}
+
+const resetFilters = () => {
+  searchQuery.value = ''
+  activeFilter.value = 'all'
 }
 
 const handleDelete = (id: number) => {
@@ -60,9 +69,16 @@ const formatDate = (dateStr: string) => {
   <div class="borderless-card">
     <div class="history-header">
       <div class="title-row">
-        <h2>{{ t('downloadHistory') }}</h2>
+        <div class="title-with-stats">
+          <h2>{{ t('downloadHistory') }}</h2>
+          <div v-if="historyStore.items.length > 0" class="history-stats">
+            <span class="stat-pill">{{ historyStore.items.length }} {{ t('totalDownloads') }}</span>
+            <span v-if="favoriteCount > 0" class="stat-pill fav">{{ favoriteCount }} {{ t('totalFavorites') }}</span>
+          </div>
+        </div>
         <button 
           v-if="historyStore.items.length > 0" 
+          type="button"
           class="btn-clear-all" 
           @click="handleClearAll"
         >
@@ -72,33 +88,61 @@ const formatDate = (dateStr: string) => {
 
       <!-- Search & Filters -->
       <div class="filter-controls" v-if="historyStore.items.length > 0">
-        <input 
-          v-model="searchQuery" 
-          type="text" 
-          class="search-input" 
-          :placeholder="t('searchHistory')"
-        />
+        <div class="search-wrapper">
+          <label for="history-search" class="sr-only">{{ t('searchHistory') }}</label>
+          <input 
+            id="history-search"
+            v-model="searchQuery" 
+            type="search" 
+            class="search-input" 
+            :placeholder="t('searchHistory')"
+          />
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="search-clear-btn"
+            :aria-label="t('clearSearch')"
+            :title="t('clearSearch')"
+            @click="searchQuery = ''"
+          >
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
         
-        <div class="filter-tabs">
+        <div class="filter-tabs" role="group" :aria-label="t('platform')">
           <button 
-            v-for="filter in ['all', 'tiktok', 'youtube', 'instagram', 'spotify', 'capcut', 'facebook', 'twitter'] as const" 
+            v-for="filter in ['all', 'favorites', 'tiktok', 'youtube', 'instagram', 'spotify', 'capcut', 'facebook', 'twitter', 'pinterest', 'soundcloud', 'reddit'] as const" 
             :key="filter"
+            type="button"
             class="filter-tab"
             :class="{ active: activeFilter === filter }"
+            :aria-pressed="activeFilter === filter"
             @click="activeFilter = filter"
           >
-            {{ filter === 'all' ? t('filterAll') : filter.charAt(0).toUpperCase() + filter.slice(1) }}
+            {{
+              filter === 'all' ? t('filterAll') :
+              filter === 'favorites' ? t('favoritesOnly') :
+              filter.charAt(0).toUpperCase() + filter.slice(1)
+            }}
           </button>
         </div>
       </div>
     </div>
 
-    <!-- History List -->
-    <div v-if="filteredHistory.length === 0" class="empty-state text-center">
+    <!-- Empty State -->
+    <div v-if="historyStore.items.length === 0" class="empty-state text-center">
       <div class="empty-logo-wrapper">
         <img src="/app-icon.png" alt="Vidvi" class="empty-app-icon" />
       </div>
       <p class="empty-msg">{{ t('emptyHistory') }}</p>
+    </div>
+
+    <!-- No Filter Match State -->
+    <div v-else-if="filteredHistory.length === 0" class="empty-state text-center">
+      <p class="empty-msg">{{ t('noFilterMatch') }}</p>
+      <button type="button" class="btn-secondary reset-filter-btn" @click="resetFilters">
+        {{ t('resetFilter') }}
+      </button>
     </div>
 
     <div v-else class="history-list">
@@ -124,11 +168,22 @@ const formatDate = (dateStr: string) => {
         </div>
 
         <div class="item-actions">
-          <button class="action-btn download" :title="t('quickDownload')" @click="triggerRedownload(item)">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+          <button
+            type="button"
+            class="action-btn favorite"
+            :class="{ active: item.favorite }"
+            :title="t('favoriteAction')"
+            :aria-label="t('favoriteAction')"
+            :aria-pressed="!!item.favorite"
+            @click="historyStore.toggleFavorite(item.id)"
+          >
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" :fill="item.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           </button>
-          <button class="action-btn delete" :title="t('clearHistory')" @click="handleDelete(item.id)">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+          <button type="button" class="action-btn download" :title="t('quickDownload')" :aria-label="t('quickDownload')" @click="triggerRedownload(item)">
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+          </button>
+          <button type="button" class="action-btn delete" :title="t('deleteItem')" :aria-label="t('deleteItem')" @click="handleDelete(item.id)">
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
           </button>
         </div>
       </div>
@@ -156,6 +211,33 @@ const formatDate = (dateStr: string) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+}
+
+.title-with-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stat-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.stat-pill.fav {
+  color: #f59e0b;
 }
 
 .btn-clear-all {
@@ -180,17 +262,49 @@ const formatDate = (dateStr: string) => {
   gap: var(--spacing-sm);
 }
 
+.search-wrapper {
+  position: relative;
+  width: 100%;
+}
+
 .search-input {
   width: 100%;
   min-height: 44px;
   background-color: var(--bg-secondary);
   border: none;
-  outline: none;
   border-radius: 12px;
-  padding: 0 var(--spacing-sm);
+  padding: 0 44px 0 var(--spacing-sm);
   color: var(--text-primary);
   font-size: 0.9rem;
+  font-family: inherit;
   box-sizing: border-box;
+}
+
+.search-clear-btn {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.search-clear-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.reset-filter-btn {
+  margin-top: 16px;
+  min-height: 44px;
 }
 
 .filter-tabs {
@@ -320,6 +434,34 @@ const formatDate = (dateStr: string) => {
   background-color: rgba(0, 242, 254, 0.1);
   color: var(--capcut-color);
 }
+.item-thumb-placeholder.youtube {
+  background-color: rgba(255, 0, 0, 0.1);
+  color: var(--youtube-color);
+}
+.item-thumb-placeholder.instagram {
+  background-color: rgba(225, 48, 108, 0.1);
+  color: var(--instagram-color);
+}
+.item-thumb-placeholder.facebook {
+  background-color: rgba(24, 119, 242, 0.1);
+  color: var(--facebook-color);
+}
+.item-thumb-placeholder.twitter {
+  background-color: rgba(29, 161, 242, 0.1);
+  color: var(--twitter-color);
+}
+.item-thumb-placeholder.pinterest {
+  background-color: rgba(230, 0, 35, 0.1);
+  color: #e60023;
+}
+.item-thumb-placeholder.soundcloud {
+  background-color: rgba(255, 85, 0, 0.1);
+  color: #ff5500;
+}
+.item-thumb-placeholder.reddit {
+  background-color: rgba(255, 69, 0, 0.1);
+  color: #ff4500;
+}
 
 .item-details {
   flex-grow: 1;
@@ -345,6 +487,13 @@ const formatDate = (dateStr: string) => {
 .item-platform.spotify { color: var(--spotify-color); }
 .item-platform.tiktok { color: var(--tiktok-color); }
 .item-platform.capcut { color: var(--capcut-color); }
+.item-platform.youtube { color: var(--youtube-color); }
+.item-platform.instagram { color: var(--instagram-color); }
+.item-platform.facebook { color: var(--facebook-color); }
+.item-platform.twitter { color: var(--twitter-color); }
+.item-platform.pinterest { color: #e60023; }
+.item-platform.soundcloud { color: #ff5500; }
+.item-platform.reddit { color: #ff4500; }
 
 .item-time {
   font-size: 0.7rem;
@@ -375,8 +524,8 @@ const formatDate = (dateStr: string) => {
 }
 
 .action-btn {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   border: none;
   background: transparent;
@@ -401,5 +550,11 @@ const formatDate = (dateStr: string) => {
 .action-btn.download:hover {
   color: var(--spotify-color);
   background-color: rgba(30, 215, 96, 0.05);
+}
+
+.action-btn.favorite.active,
+.action-btn.favorite:hover {
+  color: #f59e0b;
+  background-color: rgba(245, 158, 11, 0.08);
 }
 </style>

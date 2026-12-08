@@ -11,12 +11,29 @@ const message = useMessage()
 const appStore = useAppStore()
 const historyStore = useHistoryStore()
 
-type Platform = 'spotify' | 'tiktok' | 'capcut' | 'youtube' | 'instagram' | 'facebook' | 'twitter' | ''
+type Platform = 'spotify' | 'tiktok' | 'capcut' | 'youtube' | 'instagram' | 'facebook' | 'twitter' | 'pinterest' | 'soundcloud' | 'reddit' | ''
 
 const currentStep = ref(1)
 const inputUrl = ref('')
 const selectedPlatform = ref<Platform>('')
 const fetchTriggered = ref(false)
+const inputMode = ref<'single' | 'batch'>('single')
+const customTitle = ref('')
+
+// Batch downloader state (from Mori)
+interface BatchItem {
+  id: number
+  url: string
+  platform: Platform
+  status: 'pending' | 'loading' | 'ready' | 'error'
+  title: string
+  downloadUrl: string
+  filename: string
+  errorMsg?: string
+}
+const batchText = ref('')
+const batchItems = ref<BatchItem[]>([])
+const isBatchRunning = ref(false)
 
 // Handle prefilled URL from store (e.g. from history page)
 watch(() => appStore.activeTab, async (newTab) => {
@@ -52,6 +69,9 @@ const detectPlatform = (rawUrl: string): Platform => {
   if (u.includes('instagram.com') || u.includes('instagr.am')) return 'instagram'
   if (u.includes('facebook.com') || u.includes('fb.watch') || u.includes('fb.com') || u.includes('fb.me')) return 'facebook'
   if (u.includes('twitter.com') || u.includes('x.com') || u.includes('t.co')) return 'twitter'
+  if (u.includes('pinterest.') || u.includes('pin.it')) return 'pinterest'
+  if (u.includes('soundcloud.com') || u.includes('on.soundcloud.com')) return 'soundcloud'
+  if (u.includes('reddit.com') || u.includes('redd.it')) return 'reddit'
   return ''
 }
 
@@ -161,6 +181,16 @@ watch([isLoading, mediaData, error], ([loading, data, err]) => {
       } else if (platform === 'twitter') {
         title = data.title || 'Twitter/X Video'; thumbnail = data.thumbnail || ''
         download_url = data.videoUrl || ''
+      } else if (platform === 'pinterest') {
+        title = data.title || 'Pinterest Pin'; thumbnail = data.thumbnail || ''
+        download_url = data.videoUrl || (data.images?.[0] ?? '')
+        media_type = data.videoUrl ? 'video' : 'image'
+      } else if (platform === 'soundcloud') {
+        title = data.title || 'SoundCloud Track'; thumbnail = data.thumbnail || ''
+        download_url = data.downloadUrl || ''; duration = String(data.duration || ''); media_type = 'audio'
+      } else if (platform === 'reddit') {
+        title = data.title || 'Reddit Video'; thumbnail = data.thumbnail || ''
+        download_url = data.videoUrl || ''
       }
       if (platform) {
         historyStore.addItem({ platform, url, title, thumbnail, duration, download_url, media_type, size: 'Unknown' })
@@ -216,9 +246,12 @@ const platforms = [
   { id: 'instagram', label: 'Instagram', color: '#e1306c' },
   { id: 'facebook',  label: 'Facebook',  color: '#1877f2' },
   { id: 'twitter',   label: 'Twitter/X', color: '#1da1f2' },
-  { id: 'tiktok',    label: 'TikTok',    color: '#ff0050' },
-  { id: 'spotify',   label: 'Spotify',   color: '#1ed760' },
-  { id: 'capcut',    label: 'CapCut',    color: '#00f2fe' },
+  { id: 'tiktok',     label: 'TikTok',     color: '#ff0050' },
+  { id: 'spotify',    label: 'Spotify',    color: '#1ed760' },
+  { id: 'capcut',     label: 'CapCut',     color: '#00f2fe' },
+  { id: 'pinterest',  label: 'Pinterest',  color: '#e60023' },
+  { id: 'soundcloud', label: 'SoundCloud', color: '#ff5500' },
+  { id: 'reddit',     label: 'Reddit',     color: '#ff4500' },
 ]
 
 // Computed results per platform
@@ -320,6 +353,359 @@ const currentPlatformLabel = computed(() => {
   return found?.label || ''
 })
 
+// Unified result model for Step 3 to avoid duplicating 7 platform templates
+const normalizedResult = computed(() => {
+  const p = selectedPlatform.value
+  if (!p || !mediaData.value) return null
+
+  if (p === 'spotify' && spotifyResult.value) {
+    const r = spotifyResult.value
+    return {
+      title: r.title,
+      author: r.artist,
+      album: r.album,
+      duration: r.duration,
+      size: '',
+      thumbnail: r.thumbnail,
+      allowVideoPreview: false,
+      isWideCover: false,
+      videoUrl: '',
+      videoFilename: '',
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: r.downloadUrl,
+      audioFilename: `${r.title}.mp3`,
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'tiktok' && tiktokResult.value) {
+    const r = tiktokResult.value
+    return {
+      title: r.title,
+      author: `@${r.author}`,
+      album: '',
+      duration: r.duration,
+      size: '',
+      thumbnail: r.thumbnail,
+      allowVideoPreview: true,
+      isWideCover: false,
+      videoUrl: r.videoNoWatermark,
+      videoFilename: `${r.title}.mp4`,
+      videoWatermarkUrl: r.videoWatermark,
+      videoWatermarkFilename: `${r.title}_wm.mp4`,
+      audioUrl: r.audioUrl,
+      audioFilename: `${r.title}.m4a`,
+      images: r.images || [],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'capcut' && capcutResult.value) {
+    const r = capcutResult.value
+    return {
+      title: r.title,
+      author: '',
+      album: '',
+      duration: '',
+      size: r.size,
+      thumbnail: r.thumbnail,
+      allowVideoPreview: true,
+      isWideCover: false,
+      videoUrl: r.videoUrl,
+      videoFilename: `${r.title}.mp4`,
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: '',
+      audioFilename: '',
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'youtube' && youtubeResult.value) {
+    const r = youtubeResult.value
+    return {
+      title: r.title,
+      author: r.author,
+      album: '',
+      duration: r.duration,
+      size: '',
+      thumbnail: r.thumbnail,
+      // No embedded video preview for YouTube because signed URLs expire quickly
+      allowVideoPreview: false,
+      isWideCover: true,
+      videoUrl: r.videoUrl,
+      videoFilename: `${r.title}.mp4`,
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: r.audioUrl,
+      audioFilename: `${r.title}.${r.audioExt}`,
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'instagram' && instagramResult.value) {
+    const r = instagramResult.value
+    return {
+      title: r.title,
+      author: r.author,
+      album: '',
+      duration: '',
+      size: '',
+      thumbnail: r.thumbnail,
+      allowVideoPreview: true,
+      isWideCover: false,
+      videoUrl: r.videoUrl,
+      videoFilename: 'instagram.mp4',
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: '',
+      audioFilename: '',
+      images: [] as string[],
+      picker: r.picker,
+    }
+  }
+
+  if (p === 'facebook' && facebookResult.value) {
+    const r = facebookResult.value
+    return {
+      title: r.title,
+      author: r.author,
+      album: '',
+      duration: '',
+      size: '',
+      thumbnail: r.thumbnail,
+      allowVideoPreview: true,
+      isWideCover: false,
+      videoUrl: r.videoUrl,
+      videoFilename: 'facebook.mp4',
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: '',
+      audioFilename: '',
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'twitter' && twitterResult.value) {
+    const r = twitterResult.value
+    return {
+      title: r.title,
+      author: r.author,
+      album: '',
+      duration: '',
+      size: '',
+      thumbnail: r.thumbnail,
+      allowVideoPreview: true,
+      isWideCover: false,
+      videoUrl: r.videoUrl,
+      videoFilename: 'twitter.mp4',
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: '',
+      audioFilename: '',
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'pinterest' && mediaData.value) {
+    const res = mediaData.value
+    const imgs: string[] = Array.isArray(res.images) ? res.images : []
+    return {
+      title: res.title || 'Pinterest Pin',
+      author: res.author || 'Pinterest',
+      album: '',
+      duration: '',
+      size: '',
+      thumbnail: res.thumbnail || imgs[0] || '',
+      allowVideoPreview: !!res.videoUrl,
+      isWideCover: false,
+      videoUrl: res.videoUrl || '',
+      videoFilename: `${res.title || 'pinterest'}.mp4`,
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: '',
+      audioFilename: '',
+      images: imgs,
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'soundcloud' && mediaData.value) {
+    const res = mediaData.value
+    return {
+      title: res.title || 'SoundCloud Track',
+      author: res.artist || 'SoundCloud Artist',
+      album: '',
+      duration: res.duration || '',
+      size: '',
+      thumbnail: res.thumbnail || '',
+      allowVideoPreview: false,
+      isWideCover: false,
+      videoUrl: '',
+      videoFilename: '',
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: res.downloadUrl || '',
+      audioFilename: `${res.title || 'soundcloud'}.mp3`,
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  if (p === 'reddit' && mediaData.value) {
+    const res = mediaData.value
+    return {
+      title: res.title || 'Reddit Video',
+      author: res.author || 'Reddit',
+      album: '',
+      duration: '',
+      size: '',
+      thumbnail: res.thumbnail || '',
+      allowVideoPreview: true,
+      isWideCover: false,
+      videoUrl: res.videoUrl || '',
+      videoFilename: `${res.title || 'reddit'}.mp4`,
+      videoWatermarkUrl: '',
+      videoWatermarkFilename: '',
+      audioUrl: '',
+      audioFilename: '',
+      images: [] as string[],
+      picker: null as { url: string }[] | null,
+    }
+  }
+
+  return null
+})
+
+watch(normalizedResult, (res) => {
+  customTitle.value = res?.title || ''
+})
+
+const safeCustomTitle = computed(() => {
+  const raw = (customTitle.value || normalizedResult.value?.title || 'vidvi-media').trim()
+  return raw.replace(/[\\/:*?"<>|]/g, '_')
+})
+
+// ── Batch Downloader Helpers (from Mori) ──
+const parseBatchUrls = () => {
+  const lines = batchText.value
+    .split(/\r?\n/)
+    .map(l => extractUrl(l))
+    .filter(Boolean)
+  const unique = [...new Set(lines)]
+  batchItems.value = unique.map((u, idx) => ({
+    id: idx + 1,
+    url: u,
+    platform: detectPlatform(u),
+    status: detectPlatform(u) ? 'pending' : 'error',
+    title: u,
+    downloadUrl: '',
+    filename: 'vidvi-download',
+    errorMsg: detectPlatform(u) ? undefined : t('invalidUrl'),
+  }))
+}
+
+const fetchBatchItem = async (item: BatchItem) => {
+  if (!item.platform) {
+    item.status = 'error'
+    item.errorMsg = t('invalidUrl')
+    return
+  }
+  item.status = 'loading'
+  item.errorMsg = undefined
+  try {
+    const res = await fetch(`/api/download/${item.platform}?url=${encodeURIComponent(item.url)}&lang=${locale.value}`)
+    const json = await res.json()
+    if (!res.ok || !json.status || !json.result) {
+      throw new Error(json.message || t('errorFetch'))
+    }
+    const d = json.result
+    let dlUrl = ''
+    let ext = 'mp4'
+    let title = d.title || `${item.platform} media`
+    if (item.platform === 'spotify' || item.platform === 'soundcloud') {
+      dlUrl = d.downloadUrl || d.download_url || ''
+      ext = 'mp3'
+    } else if (item.platform === 'tiktok') {
+      dlUrl = d.video || d.video_hd || d.audio || (d.images?.[0] ?? '')
+      ext = !d.video && !d.video_hd && d.audio ? 'm4a' : (d.images?.length && !d.video ? 'jpg' : 'mp4')
+    } else if (item.platform === 'capcut') {
+      dlUrl = d.video || ''
+    } else if (item.platform === 'pinterest') {
+      dlUrl = d.videoUrl || (d.images?.[0] ?? '')
+      ext = d.videoUrl ? 'mp4' : 'jpg'
+    } else {
+      dlUrl = d.videoUrl || d.url || ''
+    }
+    if (!dlUrl) throw new Error(t('noDirectLink'))
+
+    item.title = title
+    item.downloadUrl = dlUrl
+    item.filename = `${title.replace(/[\\/:*?"<>|]/g, '_')}.${ext}`
+    item.status = 'ready'
+    historyStore.addItem({
+      platform: item.platform,
+      url: item.url,
+      title,
+      thumbnail: d.thumbnail || d.cover || '',
+      duration: String(d.duration || ''),
+      download_url: dlUrl,
+      media_type: ext === 'mp3' || ext === 'm4a' ? 'audio' : 'video',
+      size: d.size || 'Unknown',
+    })
+  } catch (err: any) {
+    item.status = 'error'
+    item.errorMsg = err?.message || t('errorFetch')
+  }
+}
+
+const analyzeBatch = async () => {
+  if (isBatchRunning.value) return
+  parseBatchUrls()
+  if (batchItems.value.length === 0) return
+  isBatchRunning.value = true
+  try {
+    const targets = batchItems.value.filter(i => i.status === 'pending')
+    for (const item of targets) {
+      await fetchBatchItem(item)
+    }
+  } finally {
+    isBatchRunning.value = false
+  }
+}
+
+const retryFailedBatch = async () => {
+  if (isBatchRunning.value) return
+  const failed = batchItems.value.filter(i => i.status === 'error' && i.platform)
+  if (failed.length === 0) return
+  isBatchRunning.value = true
+  try {
+    for (const item of failed) {
+      await fetchBatchItem(item)
+    }
+  } finally {
+    isBatchRunning.value = false
+  }
+}
+
+const downloadAllReadyBatch = () => {
+  const ready = batchItems.value.filter(i => i.status === 'ready' && i.downloadUrl)
+  ready.forEach((item, idx) => {
+    setTimeout(() => proxyDownload(item.downloadUrl, item.filename), idx * 250)
+  })
+}
+
+const clearBatch = () => {
+  batchText.value = ''
+  batchItems.value = []
+}
+
 // ── Proxy Download Helper ──
 function proxyDownload(rawUrl: string, filename = 'vidvi-download') {
   if (!rawUrl) return
@@ -368,6 +754,15 @@ const triggerPrimaryDownload = (platform: Platform, data: any) => {
     } else if (platform === 'twitter') {
       dlUrl = data.videoUrl || data.url || ''
       filename = (data.title || 'Twitter_Video') + '.mp4'
+    } else if (platform === 'pinterest') {
+      dlUrl = data.videoUrl || (data.images?.[0] ?? '')
+      filename = (data.title || 'Pinterest') + (data.videoUrl ? '.mp4' : '.jpg')
+    } else if (platform === 'soundcloud') {
+      dlUrl = data.downloadUrl || ''
+      filename = (data.title || 'SoundCloud_Track') + '.mp3'
+    } else if (platform === 'reddit') {
+      dlUrl = data.videoUrl || ''
+      filename = (data.title || 'Reddit_Video') + '.mp4'
     }
 
     if (dlUrl) {
@@ -497,47 +892,90 @@ onUnmounted(() => {
     <!-- STEP 1: INPUT URL -->
     <div v-if="currentStep === 1" class="step-container">
       <div class="header-section text-center">
-        <div class="app-logo-badge" @click="handleReset" title="Vidvi">
-          <div class="logo-glow"></div>
+        <button type="button" class="app-logo-badge" @click="handleReset" aria-label="Vidvi">
+          <div class="logo-glow" aria-hidden="true"></div>
           <img src="/app-icon.png" alt="Vidvi Logo" class="hero-logo-img" />
-        </div>
+        </button>
         <div class="brand-title-wrap">
           <h1>Vidvi</h1>
-          <span class="pro-tag">FAST</span>
         </div>
         <p class="subtitle">{{ t('subtitle') }}</p>
       </div>
 
       <div class="form-container">
-        <div class="custom-input-group">
+        <!-- Single / Batch Mode Toggle (from Mori) -->
+        <div class="mode-switch" role="group" aria-label="Download mode">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: inputMode === 'single' }"
+            :aria-pressed="inputMode === 'single'"
+            @click="inputMode = 'single'"
+          >
+            {{ t('modeSingle') }}
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: inputMode === 'batch' }"
+            :aria-pressed="inputMode === 'batch'"
+            @click="inputMode = 'batch'"
+          >
+            {{ t('modeBatch') }}
+          </button>
+        </div>
+
+        <div v-if="inputMode === 'single'" class="custom-input-group">
           <div class="input-wrapper">
+            <label for="vidvi-url-input" class="sr-only">{{ t('searchPlaceholder') }}</label>
             <input
+              id="vidvi-url-input"
               v-model="inputUrl"
-              type="text"
+              type="url"
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
               class="custom-input"
               :placeholder="t('searchPlaceholder')"
               @keyup.enter="handleSearch"
-              style="padding-right: 90px;"
+              style="padding-right: 96px;"
             />
             <button
               v-if="!inputUrl"
               type="button"
               class="input-action-btn paste-btn"
+              :aria-label="t('paste')"
               @click="pasteFromClipboard"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect></svg>
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect></svg>
               <span>{{ t('paste') }}</span>
             </button>
             <button
               v-else
               type="button"
               class="input-action-btn clear-btn"
+              :aria-label="t('clearInput')"
+              :title="t('clearInput')"
               @click="inputUrl = ''"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
+
+          <!-- Inline URL detection / validation hint -->
+          <div v-if="inputUrl.trim().length > 0" class="url-feedback" role="status" aria-live="polite">
+            <span v-if="isValidUrl && currentPlatformLabel" class="url-status valid">
+              <span class="status-dot-sm" :style="{ backgroundColor: currentPlatformColor }"></span>
+              {{ t('detectedPlatform') }}: {{ currentPlatformLabel }}
+            </span>
+            <span v-else-if="inputUrl.trim().length > 5" class="url-status invalid">
+              {{ t('urlHintInvalid') }}
+            </span>
+          </div>
+
           <button
+            type="button"
             class="btn-primary"
             :disabled="!isValidUrl"
             @click="handleSearch"
@@ -553,23 +991,99 @@ onUnmounted(() => {
             @click="pasteAndDownload"
           >
             <template v-if="!isPastingAndDownloading">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 17 12 21 16 17"></polyline><line x1="12" y1="12" x2="12" y2="21"></line><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"></path></svg>
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 17 12 21 16 17"></polyline><line x1="12" y1="12" x2="12" y2="21"></line><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"></path></svg>
               <span>{{ t('pasteAndDownload') }}</span>
             </template>
             <template v-else>
-              <span class="btn-spinner"></span>
+              <span class="btn-spinner" aria-hidden="true"></span>
               <span>{{ t('downloading') }}</span>
             </template>
           </button>
         </div>
 
+        <!-- Batch Mode (from Mori) -->
+        <div v-else class="batch-group">
+          <label for="vidvi-batch-input" class="sr-only">{{ t('batchPlaceholder') }}</label>
+          <textarea
+            id="vidvi-batch-input"
+            v-model="batchText"
+            rows="4"
+            class="batch-textarea"
+            :placeholder="t('batchPlaceholder')"
+          ></textarea>
+          <div class="batch-controls">
+            <button
+              type="button"
+              class="btn-primary batch-analyze-btn"
+              :disabled="!batchText.trim() || isBatchRunning"
+              @click="analyzeBatch"
+            >
+              <span v-if="isBatchRunning" class="btn-spinner" aria-hidden="true"></span>
+              <span>{{ isBatchRunning ? t('downloading') : t('batchAnalyze') }}</span>
+            </button>
+            <button
+              v-if="batchItems.some(i => i.status === 'ready')"
+              type="button"
+              class="btn-secondary"
+              @click="downloadAllReadyBatch"
+            >
+              {{ t('batchDownloadAll') }} ({{ batchItems.filter(i => i.status === 'ready').length }})
+            </button>
+            <button
+              v-if="batchItems.some(i => i.status === 'error' && i.platform)"
+              type="button"
+              class="btn-secondary"
+              :disabled="isBatchRunning"
+              @click="retryFailedBatch"
+            >
+              {{ t('batchRetryFailed') }}
+            </button>
+            <button
+              v-if="batchText || batchItems.length"
+              type="button"
+              class="btn-secondary"
+              :disabled="isBatchRunning"
+              @click="clearBatch"
+            >
+              {{ t('batchClear') }}
+            </button>
+          </div>
+
+          <ul v-if="batchItems.length > 0" class="batch-list">
+            <li v-for="item in batchItems" :key="item.id" class="batch-item">
+              <div class="batch-item-info">
+                <span class="batch-plat">{{ item.platform || '?' }}</span>
+                <span class="batch-title" :title="item.title">{{ item.title }}</span>
+                <span class="batch-status" :class="item.status">
+                  {{
+                    item.status === 'ready' ? t('batchStatusReady') :
+                    item.status === 'loading' ? t('batchStatusLoading') :
+                    item.status === 'error' ? (item.errorMsg || t('batchStatusError')) :
+                    t('batchStatusPending')
+                  }}
+                </span>
+              </div>
+              <button
+                v-if="item.status === 'ready' && item.downloadUrl"
+                type="button"
+                class="batch-dl-btn"
+                @click="proxyDownload(item.downloadUrl, item.filename)"
+              >
+                {{ t('downloadBtn') }}
+              </button>
+            </li>
+          </ul>
+        </div>
+
         <!-- Platform Grid -->
-        <div class="platform-grid">
+        <div class="platform-grid" role="group" :aria-label="t('selectPlatform')">
           <button
             v-for="p in platforms"
             :key="p.id"
+            type="button"
             class="platform-badge"
             :class="{ active: selectedPlatform === p.id }"
+            :aria-pressed="selectedPlatform === p.id"
             :style="selectedPlatform === p.id ? `--active-color: ${p.color}` : ''"
             @click="selectedPlatform = (p.id as Platform)"
           >
@@ -588,6 +1102,12 @@ onUnmounted(() => {
               <svg v-else-if="p.id === 'spotify'" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>
               <!-- CapCut -->
               <svg v-else-if="p.id === 'capcut'" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 100 20A10 10 0 0012 2zm0 18a8 8 0 110-16 8 8 0 010 16zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+              <!-- Pinterest -->
+              <svg v-else-if="p.id === 'pinterest'" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.373 0 0 5.373 0 12c0 5.084 3.163 9.426 7.627 11.174-.105-.949-.2-2.405.042-3.441.218-.937 1.407-5.965 1.407-5.965s-.359-.719-.359-1.782c0-1.668.967-2.914 2.171-2.914 1.023 0 1.518.769 1.518 1.69 0 1.029-.655 2.568-.994 3.995-.283 1.194.599 2.169 1.777 2.169 2.133 0 3.772-2.249 3.772-5.495 0-2.873-2.064-4.882-5.012-4.882-3.414 0-5.418 2.561-5.418 5.207 0 1.031.397 2.138.893 2.738.098.119.112.224.083.345l-.333 1.36c-.053.22-.174.267-.402.161-1.499-.698-2.436-2.889-2.436-4.649 0-3.785 2.75-7.262 7.929-7.262 4.163 0 7.398 2.967 7.398 6.931 0 4.136-2.607 7.464-6.227 7.464-1.216 0-2.359-.632-2.75-1.378l-.748 2.853c-.271 1.043-1.002 2.35-1.492 3.146C9.57 23.812 10.763 24 12 24c6.627 0 12-5.373 12-12S18.627 0 12 0z"/></svg>
+              <!-- SoundCloud -->
+              <svg v-else-if="p.id === 'soundcloud'" viewBox="0 0 24 24" fill="currentColor"><path d="M11.56 8.87V17h8.76c1.56 0 2.68-1.1 2.68-2.62 0-1.36-.98-2.46-2.27-2.62-.19-2.73-2.47-4.88-5.25-4.88-1.57 0-2.99.69-3.92 1.99zm-1.46.79v7.34h.79V9.48c-.27.05-.53.11-.79.18zm-1.48.61v6.73h.78v-6.95c-.27.06-.53.13-.78.22zm-1.48.9v5.83h.78v-6.13c-.27.09-.53.19-.78.3zm-1.47 1.3v4.53h.77v-4.9c-.27.11-.53.23-.77.37zm-1.48 1.5v3.03h.77v-3.44c-.28.12-.54.26-.77.41zm-1.48 1.44v1.59h.77v-2.01c-.28.13-.54.27-.77.42z"/></svg>
+              <!-- Reddit -->
+              <svg v-else-if="p.id === 'reddit'" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm5.01 4.744c.688 0 1.25.561 1.25 1.249a1.25 1.25 0 0 1-2.498.056l-2.597-.547-.8 3.747c1.824.07 3.48.632 4.674 1.488.308-.309.73-.491 1.207-.491.968 0 1.754.786 1.754 1.754 0 .716-.435 1.333-1.01 1.614a3.111 3.111 0 0 1 .042.52c0 2.694-3.13 4.87-7.004 4.87-3.874 0-7.004-2.176-7.004-4.87 0-.183.015-.366.043-.534A1.748 1.748 0 0 1 4.028 12c0-.968.786-1.754 1.754-1.754.463 0 .898.196 1.207.49 1.207-.883 2.878-1.43 4.744-1.487l.885-4.182a.342.342 0 0 1 .14-.197.35.35 0 0 1 .238-.042l2.906.617a1.214 1.214 0 0 1 1.108-.701zM9.25 12C8.561 12 8 12.562 8 13.25c0 .687.561 1.248 1.25 1.248.687 0 1.248-.561 1.248-1.249 0-.688-.561-1.249-1.249-1.249zm5.5 0c-.687 0-1.248.561-1.248 1.25 0 .687.561 1.248 1.249 1.248.688 0 1.249-.561 1.249-1.249 0-.687-.562-1.249-1.25-1.249zm-5.466 3.99a.327.327 0 0 0-.231.094.33.33 0 0 0 0 .463c.842.842 2.484.913 2.961.913.477 0 2.105-.056 2.961-.913a.361.361 0 0 0 .029-.463.33.33 0 0 0-.464 0c-.547.533-1.684.73-2.512.73-.828 0-1.979-.196-2.512-.73a.326.326 0 0 0-.232-.095z"/></svg>
             </span>
             <span class="platform-label">{{ p.label }}</span>
           </button>
@@ -598,349 +1118,214 @@ onUnmounted(() => {
     </div>
 
     <!-- STEP 2: PROCESSING -->
-    <div v-else-if="currentStep === 2" class="step-container text-center processing-state">
+    <div v-else-if="currentStep === 2" class="step-container text-center processing-state" role="status" aria-live="polite">
       <div class="loader-wrapper">
-        <div class="spinner-ring"></div>
+        <div class="spinner-ring" aria-hidden="true"></div>
         <img src="/app-icon.png" alt="Vidvi" class="processing-logo" />
       </div>
-      <h3 class="pulse" style="margin-top: var(--spacing-md)">{{ t('downloading') }}</h3>
+      <h2 class="pulse" style="margin-top: var(--spacing-md); font-size: 1.25rem;">{{ t('downloading') }}</h2>
       <p style="margin-top: 8px">{{ t('detecting') }}</p>
-      <button class="btn-secondary" style="margin-top: var(--spacing-lg)" @click="handleReset">
+      <button type="button" class="btn-secondary" style="margin-top: var(--spacing-lg)" @click="handleReset">
         {{ t('back') }}
       </button>
     </div>
 
     <!-- STEP 3: RESULT -->
     <div v-else-if="currentStep === 3" class="step-container">
-      <div class="result-card">
+      <div class="result-card" v-if="normalizedResult">
         <!-- Platform header badge -->
         <div class="result-platform-badge" :style="`background: ${currentPlatformColor}1a; color: ${currentPlatformColor};`">
           {{ currentPlatformLabel }}
         </div>
 
-        <!-- Spotify Result -->
-        <div v-if="selectedPlatform === 'spotify' && spotifyResult" class="media-details">
-          <div class="cover-wrapper" v-if="spotifyResult.thumbnail">
-            <img :src="spotifyResult.thumbnail" alt="Cover" class="media-cover" referrerpolicy="no-referrer" />
+        <!-- Slideshow / Photo mode (TikTok) -->
+        <div v-if="normalizedResult.images.length > 0" class="media-details">
+          <div class="slideshow-header">
+            <div class="slideshow-meta">
+              <span class="slideshow-badge">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="inline-icon"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                Slideshow · {{ normalizedResult.images.length }} foto
+              </span>
+              <h2>{{ normalizedResult.title }}</h2>
+              <p v-if="normalizedResult.author" class="artist-name">{{ normalizedResult.author }}</p>
+            </div>
           </div>
-          <div class="meta-info">
-            <h2>{{ spotifyResult.title }}</h2>
-            <p class="artist-name">{{ spotifyResult.artist }}</p>
-            <p v-if="spotifyResult.album" class="meta-row">{{ spotifyResult.album }}</p>
-            <p v-if="spotifyResult.duration" class="meta-row">{{ t('duration') }}: {{ formatDuration(spotifyResult.duration) }}</p>
+
+          <div class="photo-preview-frame">
+            <div class="photo-grid">
+              <div
+                v-for="(imgUrl, idx) in normalizedResult.images"
+                :key="idx"
+                role="button"
+                tabindex="0"
+                class="photo-item"
+                :class="{ 'photo-active': activePhotoIndex === idx }"
+                :aria-label="`Foto ${Number(idx) + 1}`"
+                @click="handlePhotoClick(idx)"
+                @keydown.enter.prevent="handlePhotoClick(idx)"
+                @keydown.space.prevent="handlePhotoClick(idx)"
+              >
+                <img :src="imgUrl" :alt="`Foto ${Number(idx) + 1}`" class="photo-thumb" loading="lazy" referrerpolicy="no-referrer" />
+                <div class="photo-overlay">
+                  <button
+                    type="button"
+                    class="photo-center-dl-btn"
+                    @click.stop="proxyDownload(imgUrl, `${normalizedResult.title}_foto${Number(idx) + 1}.jpg`); clearActivePhoto()"
+                    :title="`Unduh foto ${Number(idx) + 1}`"
+                    :aria-label="`Unduh foto ${Number(idx) + 1}`"
+                  >
+                    <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
+
           <div class="download-actions">
-            <button v-if="spotifyResult.downloadUrl" class="btn-download" @click="proxyDownload(spotifyResult.downloadUrl, spotifyResult.title + '.mp3')">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
+            <button
+              type="button"
+              class="btn-download"
+              @click="normalizedResult.images.forEach((url: string, i: number) => proxyDownload(url, `${normalizedResult!.title}_foto${i + 1}.jpg`))"
+            >
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              {{ t('downloadAllPhotos') }} ({{ normalizedResult.images.length }})
+            </button>
+            <button
+              v-if="normalizedResult.audioUrl"
+              type="button"
+              class="btn-download secondary"
+              @click="proxyDownload(normalizedResult.audioUrl, normalizedResult.audioFilename)"
+            >
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
               {{ t('audioOnly') }}
             </button>
-            <span v-else class="no-link">{{ t('noDirectLink') }}</span>
             <div class="reset-wrapper text-center">
-              <button class="btn-secondary" @click="handleReset">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+              <button type="button" class="btn-secondary" @click="handleReset">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
                 {{ t('downloadAnother') }}
               </button>
             </div>
           </div>
         </div>
 
-        <!-- TikTok Result -->
-        <div v-if="selectedPlatform === 'tiktok' && tiktokResult" class="media-details">
-
-          <!-- Slideshow / Photo mode -->
-          <template v-if="tiktokResult.images.length > 0">
-            <div class="slideshow-header">
-              <div class="slideshow-meta">
-                <span class="slideshow-badge">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="inline-icon"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                  Slideshow · {{ tiktokResult.images.length }} foto
-                </span>
-                <h2>{{ tiktokResult.title }}</h2>
-                <p class="artist-name">@{{ tiktokResult.author }}</p>
-              </div>
-            </div>
-
-            <!-- Preview frame box -->
-            <div class="photo-preview-frame">
-              <!-- Photo grid -->
-              <div class="photo-grid">
-                <div
-                  v-for="(imgUrl, idx) in tiktokResult.images"
-                  :key="idx"
-                  class="photo-item"
-                  :class="{ 'photo-active': activePhotoIndex === idx }"
-                  @click="handlePhotoClick(idx)"
+        <!-- Standard Media Result (Video / Audio) -->
+        <div v-else class="media-details">
+          <div
+            v-if="normalizedResult.thumbnail || (normalizedResult.allowVideoPreview && normalizedResult.videoUrl)"
+            class="cover-wrapper"
+            :class="{ 'video-wrapper': normalizedResult.allowVideoPreview, 'wide': normalizedResult.isWideCover }"
+          >
+            <template v-if="normalizedResult.allowVideoPreview">
+              <template v-if="!isVideoPlaying && normalizedResult.thumbnail">
+                <img :src="normalizedResult.thumbnail" :alt="normalizedResult.title" class="media-cover" referrerpolicy="no-referrer" />
+                <button
+                  v-if="normalizedResult.videoUrl"
+                  type="button"
+                  class="play-overlay-btn"
+                  :aria-label="t('playPreview')"
+                  @click="isVideoPlaying = true"
                 >
-                  <img :src="imgUrl" :alt="`Foto ${Number(idx) + 1}`" class="photo-thumb" referrerpolicy="no-referrer" />
-                  <div class="photo-overlay">
-                    <button
-                      class="photo-center-dl-btn"
-                      @click.stop="proxyDownload(imgUrl, `${tiktokResult!.title}_foto${Number(idx) + 1}.jpg`); clearActivePhoto()"
-                      :title="`Unduh foto ${Number(idx) + 1}`"
-                    >
-                      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Download all photos -->
-            <div class="download-actions">
-              <button
-                class="btn-download"
-                @click="tiktokResult!.images.forEach((url: any, i: any) => proxyDownload(url, `${tiktokResult!.title}_foto${Number(i) + 1}.jpg`))"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                {{ t('downloadAllPhotos') }} ({{ tiktokResult.images.length }})
-              </button>
-              <button v-if="tiktokResult.audioUrl" class="btn-download secondary" @click="proxyDownload(tiktokResult.audioUrl, tiktokResult.title + '.m4a')">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
-                {{ t('audioOnly') }}
-              </button>
-              <div class="reset-wrapper text-center">
-                <button class="btn-secondary" @click="handleReset">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                  {{ t('downloadAnother') }}
-                </button>
-              </div>
-            </div>
-          </template>
-
-          <!-- Normal video mode -->
-          <template v-else>
-            <div class="cover-wrapper video-wrapper" v-if="tiktokResult.videoNoWatermark || tiktokResult.videoWatermark || tiktokResult.thumbnail">
-              <template v-if="!isVideoPlaying && tiktokResult.thumbnail">
-                <img :src="tiktokResult.thumbnail" alt="Cover" class="media-cover" referrerpolicy="no-referrer" />
-                <button class="play-overlay-btn" @click="isVideoPlaying = true">
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 </button>
               </template>
-              <video 
-                v-else
-                :src="getProxyUrl(tiktokResult.videoNoWatermark || tiktokResult.videoWatermark, true)"
+              <video
+                v-else-if="normalizedResult.videoUrl"
+                :src="getProxyUrl(normalizedResult.videoUrl, true)"
                 controls
                 autoplay
                 playsinline
                 class="media-video"
               ></video>
-            </div>
-            <div class="meta-info">
-              <h2>{{ tiktokResult.title }}</h2>
-              <p class="artist-name">@{{ tiktokResult.author }}</p>
-              <p v-if="tiktokResult.duration" class="meta-row">{{ t('duration') }}: {{ formatDuration(tiktokResult.duration) }}</p>
-            </div>
-            <div class="download-actions">
-              <button v-if="tiktokResult.videoNoWatermark" class="btn-download" @click="proxyDownload(tiktokResult.videoNoWatermark, tiktokResult.title + '.mp4')">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                {{ t('videoNoWatermark') }}
-              </button>
-              <button v-if="tiktokResult.videoWatermark" class="btn-download secondary" @click="proxyDownload(tiktokResult.videoWatermark, tiktokResult.title + '_wm.mp4')">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                {{ t('videoWatermark') }}
-              </button>
-              <button v-if="tiktokResult.audioUrl" class="btn-download secondary" @click="proxyDownload(tiktokResult.audioUrl, tiktokResult.title + '.m4a')">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
-                {{ t('audioOnly') }}
-              </button>
-              <div class="reset-wrapper text-center">
-                <button class="btn-secondary" @click="handleReset">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                  {{ t('downloadAnother') }}
-                </button>
-              </div>
-            </div>
-          </template>
-        </div>
+            </template>
+            <img
+              v-else-if="normalizedResult.thumbnail"
+              :src="normalizedResult.thumbnail"
+              :alt="normalizedResult.title"
+              class="media-cover"
+              referrerpolicy="no-referrer"
+            />
+          </div>
 
-        <!-- CapCut Result -->
-        <div v-if="selectedPlatform === 'capcut' && capcutResult" class="media-details">
-          <div class="cover-wrapper video-wrapper" v-if="capcutResult.videoUrl || capcutResult.thumbnail">
-            <template v-if="!isVideoPlaying && capcutResult.thumbnail">
-              <img :src="capcutResult.thumbnail" alt="Cover" class="media-cover" referrerpolicy="no-referrer" />
-              <button class="play-overlay-btn" @click="isVideoPlaying = true">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <div class="meta-info">
+            <label for="vidvi-rename-title" class="rename-label">{{ t('renameTitleLabel') }}</label>
+            <input
+              id="vidvi-rename-title"
+              v-model="customTitle"
+              type="text"
+              class="inline-title-input"
+              :aria-label="t('renameTitleLabel')"
+            />
+            <p v-if="normalizedResult.author" class="artist-name">{{ normalizedResult.author }}</p>
+            <p v-if="normalizedResult.album" class="meta-row">{{ normalizedResult.album }}</p>
+            <p v-if="normalizedResult.duration" class="meta-row">{{ t('duration') }}: {{ formatDuration(normalizedResult.duration) }}</p>
+            <p v-if="normalizedResult.size" class="meta-row">{{ t('size') }}: {{ normalizedResult.size }}</p>
+          </div>
+
+          <div class="download-actions">
+            <!-- Instagram multi-item picker -->
+            <template v-if="normalizedResult.picker && normalizedResult.picker.length > 0">
+              <button
+                v-for="(item, i) in normalizedResult.picker"
+                :key="i"
+                type="button"
+                class="btn-download"
+                @click="proxyDownload(item.url, `instagram_${Number(i) + 1}.mp4`)"
+              >
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                {{ t('downloadVideo') }} {{ normalizedResult.picker.length > 1 ? `#${Number(i) + 1}` : '' }}
               </button>
             </template>
-            <video 
-              v-else
-              :src="getProxyUrl(capcutResult.videoUrl, true)"
-              controls
-              autoplay
-              playsinline
-              class="media-video"
-            ></video>
-          </div>
-          <div class="meta-info">
-            <h2>{{ capcutResult.title }}</h2>
-            <p v-if="capcutResult.size" class="meta-row">{{ t('size') }}: {{ capcutResult.size }}</p>
-          </div>
-          <div class="download-actions">
-            <button v-if="capcutResult.videoUrl" class="btn-download" @click="proxyDownload(capcutResult.videoUrl, capcutResult.title + '.mp4')">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              {{ t('downloadVideo') }}
-            </button>
-            <span v-else class="no-link">{{ t('noDirectLink') }}</span>
-            <div class="reset-wrapper text-center">
-              <button class="btn-secondary" @click="handleReset">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                {{ t('downloadAnother') }}
-              </button>
-            </div>
-          </div>
-        </div>
 
-        <!-- YouTube Result — no embedded video preview because signed URLs expire quickly.
-             User can click thumbnail to visit YouTube, or download directly. -->
-        <div v-if="selectedPlatform === 'youtube' && youtubeResult" class="media-details">
-          <div class="cover-wrapper wide" v-if="youtubeResult.thumbnail">
-            <img :src="youtubeResult.thumbnail" alt="Thumbnail" class="media-cover" referrerpolicy="no-referrer" />
-          </div>
-          <div class="meta-info">
-            <h2>{{ youtubeResult.title }}</h2>
-            <p class="artist-name">{{ youtubeResult.author }}</p>
-            <p v-if="youtubeResult.duration" class="meta-row">{{ t('duration') }}: {{ formatDuration(youtubeResult.duration) }}</p>
-          </div>
-          <div class="download-actions">
-            <button v-if="youtubeResult.videoUrl" class="btn-download" @click="proxyDownload(youtubeResult.videoUrl, youtubeResult.title + '.mp4')">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              {{ t('downloadVideo') }}
+            <!-- Primary video download -->
+            <button
+              v-else-if="normalizedResult.videoUrl"
+              type="button"
+              class="btn-download"
+              @click="proxyDownload(normalizedResult.videoUrl, `${safeCustomTitle}.mp4`)"
+            >
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              {{ selectedPlatform === 'tiktok' ? t('videoNoWatermark') : t('downloadVideo') }}
             </button>
-            <button v-if="youtubeResult.audioUrl" class="btn-download secondary" @click="proxyDownload(youtubeResult.audioUrl, youtubeResult.title + '.' + youtubeResult.audioExt)">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
+
+            <!-- Watermark variant (TikTok) -->
+            <button
+              v-if="normalizedResult.videoWatermarkUrl"
+              type="button"
+              class="btn-download secondary"
+              @click="proxyDownload(normalizedResult.videoWatermarkUrl, `${safeCustomTitle}_wm.mp4`)"
+            >
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              {{ t('videoWatermark') }}
+            </button>
+
+            <!-- Audio download (primary for Spotify/SoundCloud, secondary for TikTok/YouTube) -->
+            <button
+              v-if="normalizedResult.audioUrl"
+              type="button"
+              class="btn-download"
+              :class="{ secondary: !!normalizedResult.videoUrl }"
+              @click="proxyDownload(normalizedResult.audioUrl, `${safeCustomTitle}.${normalizedResult.audioFilename.split('.').pop() || 'mp3'}`)"
+            >
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
               {{ t('audioOnly') }}
             </button>
+
+            <!-- No direct link fallback -->
+            <span
+              v-if="!normalizedResult.videoUrl && !normalizedResult.audioUrl && !(normalizedResult.picker && normalizedResult.picker.length)"
+              class="no-link"
+            >
+              {{ t('noDirectLink') }}
+            </span>
+
             <div class="reset-wrapper text-center">
-              <button class="btn-secondary" @click="handleReset">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+              <button type="button" class="btn-secondary" @click="handleReset">
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
                 {{ t('downloadAnother') }}
               </button>
             </div>
           </div>
         </div>
-
-        <!-- Instagram Result -->
-        <div v-if="selectedPlatform === 'instagram' && instagramResult" class="media-details">
-          <div class="cover-wrapper video-wrapper" v-if="instagramResult.videoUrl || instagramResult.thumbnail">
-            <template v-if="!isVideoPlaying && instagramResult.thumbnail">
-              <img :src="instagramResult.thumbnail" alt="Thumbnail" class="media-cover" referrerpolicy="no-referrer" />
-              <button class="play-overlay-btn" @click="isVideoPlaying = true">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              </button>
-            </template>
-            <video 
-              v-else
-              :src="getProxyUrl(instagramResult.videoUrl, true)"
-              controls
-              autoplay
-              playsinline
-              class="media-video"
-            ></video>
-          </div>
-          <div class="meta-info">
-            <h2>{{ instagramResult.title }}</h2>
-            <p class="artist-name">{{ instagramResult.author }}</p>
-          </div>
-          <div class="download-actions">
-            <template v-if="instagramResult.picker && instagramResult.picker.length > 0">
-              <button
-                v-for="(item, i) in instagramResult.picker"
-                :key="i"
-                class="btn-download"
-                @click="proxyDownload(item.url, 'instagram_' + (Number(i)+1) + '.mp4')"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                {{ t('downloadVideo') }} {{ instagramResult.picker.length > 1 ? `#${Number(i)+1}` : '' }}
-              </button>
-            </template>
-            <button v-else-if="instagramResult.videoUrl" class="btn-download" @click="proxyDownload(instagramResult.videoUrl, 'instagram.mp4')">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              {{ t('downloadVideo') }}
-            </button>
-            <span v-else class="no-link">{{ t('noDirectLink') }}</span>
-            <div class="reset-wrapper text-center">
-              <button class="btn-secondary" @click="handleReset">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                {{ t('downloadAnother') }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Facebook Result -->
-        <div v-if="selectedPlatform === 'facebook' && facebookResult" class="media-details">
-          <div class="cover-wrapper video-wrapper" v-if="facebookResult.videoUrl || facebookResult.thumbnail">
-            <template v-if="!isVideoPlaying && facebookResult.thumbnail">
-              <img :src="facebookResult.thumbnail" alt="Thumbnail" class="media-cover" referrerpolicy="no-referrer" />
-              <button class="play-overlay-btn" @click="isVideoPlaying = true">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              </button>
-            </template>
-            <video 
-              v-else
-              :src="getProxyUrl(facebookResult.videoUrl, true)"
-              controls
-              autoplay
-              playsinline
-              class="media-video"
-            ></video>
-          </div>
-          <div class="meta-info">
-            <h2>{{ facebookResult.title }}</h2>
-            <p class="artist-name">{{ facebookResult.author }}</p>
-          </div>
-          <div class="download-actions">
-            <button v-if="facebookResult.videoUrl" class="btn-download" @click="proxyDownload(facebookResult.videoUrl, 'facebook.mp4')">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              {{ t('downloadVideo') }}
-            </button>
-            <span v-else class="no-link">{{ t('noDirectLink') }}</span>
-            <div class="reset-wrapper text-center">
-              <button class="btn-secondary" @click="handleReset">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                {{ t('downloadAnother') }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Twitter/X Result -->
-        <div v-if="selectedPlatform === 'twitter' && twitterResult" class="media-details">
-          <div class="cover-wrapper video-wrapper" v-if="twitterResult.videoUrl || twitterResult.thumbnail">
-            <template v-if="!isVideoPlaying && twitterResult.thumbnail">
-              <img :src="twitterResult.thumbnail" alt="Thumbnail" class="media-cover" referrerpolicy="no-referrer" />
-              <button class="play-overlay-btn" @click="isVideoPlaying = true">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              </button>
-            </template>
-            <video 
-              v-else
-              :src="getProxyUrl(twitterResult.videoUrl, true)"
-              controls
-              autoplay
-              playsinline
-              class="media-video"
-            ></video>
-          </div>
-          <div class="meta-info">
-            <h2>{{ twitterResult.title }}</h2>
-            <p class="artist-name">{{ twitterResult.author }}</p>
-          </div>
-          <div class="download-actions">
-            <button v-if="twitterResult.videoUrl" class="btn-download" @click="proxyDownload(twitterResult.videoUrl, 'twitter.mp4')">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              {{ t('downloadVideo') }}
-            </button>
-            <span v-else class="no-link">{{ t('noDirectLink') }}</span>
-            <div class="reset-wrapper text-center">
-              <button class="btn-secondary" @click="handleReset">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="button-icon"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-                {{ t('downloadAnother') }}
-              </button>
-            </div>
-          </div>
-        </div>
-
       </div>
     </div>
   </div>
@@ -1038,16 +1423,43 @@ onUnmounted(() => {
 }
 
 .pro-tag {
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: rgba(var(--accent-rgb), 0.08);
-  color: var(--text-primary);
-  border: 1px solid rgba(var(--accent-rgb), 0.14);
-  text-transform: uppercase;
-  transform: translateY(-1px);
+  display: none;
+}
+
+.url-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 20px;
+  padding: 0 4px;
+}
+
+.url-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.url-status.valid {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.url-status.invalid {
+  color: #f87171;
+}
+
+html.light .url-status.invalid {
+  color: #dc2626;
+}
+
+.status-dot-sm {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .subtitle {
@@ -1154,15 +1566,25 @@ onUnmounted(() => {
 
 /* ── Platform Grid ── */
 .platform-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
+}
+
+.platform-grid .platform-badge {
+  flex: 0 1 calc(25% - 6px);
+  min-width: 72px;
+  min-height: 54px;
 }
 
 @media (max-width: 480px) {
   .platform-grid {
-    grid-template-columns: repeat(4, 1fr);
     gap: 6px;
+  }
+  .platform-grid .platform-badge {
+    flex: 0 1 calc(25% - 5px);
+    min-width: 68px;
   }
 }
 
@@ -1607,10 +2029,15 @@ onUnmounted(() => {
     display: none !important;
   }
 
-  /* Stretch platforms horizontally to one line */
+  /* Stretch platforms horizontally in 2 clean rows of 5 */
   .platform-grid {
-    grid-template-columns: repeat(7, 1fr) !important;
-    gap: 12px;
+    display: grid !important;
+    grid-template-columns: repeat(5, 1fr) !important;
+    gap: 10px;
+  }
+  .platform-grid .platform-badge {
+    flex: none;
+    min-width: 0;
   }
 
   /* Two column result card layout */
@@ -1739,6 +2166,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
   transition: all 0.25s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
@@ -1754,6 +2182,168 @@ onUnmounted(() => {
   color: var(--bg-primary) !important;
   transform: translate(-50%, -50%) scale(1.1) !important;
   box-shadow: 0 8px 24px rgba(var(--accent-rgb), 0.4) !important;
+}
+
+/* ── Single / Batch Mode & Inline Title Rename (from Mori) ── */
+.mode-switch {
+  display: inline-flex;
+  align-self: center;
+  background: var(--bg-secondary);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 4px;
+}
+
+.mode-btn {
+  min-height: 36px;
+  padding: 6px 18px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.mode-btn.active {
+  background: var(--accent-color);
+  color: var(--bg-primary);
+}
+
+.batch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.batch-textarea {
+  width: 100%;
+  min-height: 112px;
+  padding: 14px 16px;
+  border-radius: var(--border-radius);
+  border: none;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.batch-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.batch-analyze-btn {
+  flex: 1 1 180px;
+  gap: 8px;
+}
+
+.batch-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.batch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border-radius: 12px;
+}
+
+.batch-item-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.batch-plat {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.batch-title {
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.batch-status {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.batch-status.ready { color: #10b981; }
+.batch-status.error { color: #f87171; }
+.batch-status.loading { color: var(--accent-color); }
+
+.batch-dl-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: none;
+  background: var(--accent-color);
+  color: var(--bg-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rename-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.inline-title-input {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--bg-tertiary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  box-sizing: border-box;
+  text-align: inherit;
+}
+
+.inline-title-input:focus {
+  background: var(--bg-tertiary);
 }
 </style>
 

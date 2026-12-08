@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { darkTheme, NConfigProvider, NMessageProvider, NDialogProvider } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from './store/appStore'
@@ -15,10 +15,23 @@ const naiveTheme = computed(() => {
   return appStore.themeMode === 'dark' ? darkTheme : null
 })
 
+// Accent palette primary colors for Naive UI themeOverrides
+const PALETTE_COLORS: Record<string, { dark: string; light: string }> = {
+  default:  { dark: '#ffffff', light: '#09090b' },
+  mint:     { dark: '#7cd4b7', light: '#1f6b56' },
+  olive:    { dark: '#b6d46e', light: '#4c6614' },
+  rose:     { dark: '#efa3ad', light: '#994652' },
+  ocean:    { dark: '#84c2f5', light: '#1c5f94' },
+  lavender: { dark: '#b8abf5', light: '#5744a6' },
+  amber:    { dark: '#ebb07f', light: '#96511a' },
+  slate:    { dark: '#9eb4c4', light: '#334452' },
+}
+
 // Custom Naive UI theme overrides for minimal styling
 const themeOverrides = computed(() => {
   const isDark = appStore.themeMode === 'dark'
-  const primaryColor = isDark ? '#ffffff' : '#09090b'
+  const palette = PALETTE_COLORS[appStore.accentPalette] || PALETTE_COLORS.default
+  const primaryColor = isDark ? palette.dark : palette.light
   const textColor = isDark ? '#f4f4f5' : '#09090b'
   
   return {
@@ -46,8 +59,9 @@ const themeOverrides = computed(() => {
 
 // Initialize theme class on document element and pull settings from DB
 const initializeApp = async () => {
-  // Apply saved theme and language immediately from store/localStorage
+  // Apply saved theme, palette and language immediately from store/localStorage
   applyThemeClass(appStore.themeMode)
+  applyAccentPalette(appStore.accentPalette)
   locale.value = appStore.currentLanguage
 
   try {
@@ -78,12 +92,35 @@ const initializeApp = async () => {
 
 const applyThemeClass = (theme: 'light' | 'dark') => {
   const root = document.documentElement
+  root.classList.add('theme-switching')
   if (theme === 'light') {
     root.classList.add('light')
   } else {
     root.classList.remove('light')
   }
+  requestAnimationFrame(() => root.classList.remove('theme-switching'))
 }
+
+const applyAccentPalette = (accent: string) => {
+  const root = document.documentElement
+  root.classList.add('theme-switching')
+  if (!accent || accent === 'default') {
+    delete root.dataset.accent
+  } else {
+    root.dataset.accent = accent
+  }
+  requestAnimationFrame(() => root.classList.remove('theme-switching'))
+}
+
+watch(() => appStore.accentPalette, (val) => {
+  applyAccentPalette(val)
+}, { immediate: true })
+
+watch(locale, (newLocale) => {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = newLocale
+  }
+}, { immediate: true })
 
 onMounted(() => {
   initializeApp()
@@ -95,8 +132,10 @@ onMounted(() => {
     <n-message-provider>
       <n-dialog-provider>
         <div class="app-container">
+          <a href="#main-content" class="skip-link">{{ t('skipToContent') }}</a>
+
           <!-- Main Content -->
-          <main class="main-content">
+          <main id="main-content" class="main-content" tabindex="-1">
             <Transition name="fade" mode="out-in">
               <DownloaderForm v-if="appStore.activeTab === 'downloader'" />
               <DownloadHistory v-else-if="appStore.activeTab === 'history'" />
@@ -105,8 +144,11 @@ onMounted(() => {
           </main>
 
           <!-- Bottom Navigation Bar -->
-          <nav class="tab-navigation">
+          <nav class="tab-navigation" :aria-label="t('navLabel')" role="tablist">
             <button
+              type="button"
+              role="tab"
+              :aria-selected="appStore.activeTab === 'downloader'"
               class="tab-btn"
               :class="{ active: appStore.activeTab === 'downloader' }"
               @click="appStore.setTab('downloader')"
@@ -114,6 +156,9 @@ onMounted(() => {
               {{ t('home') }}
             </button>
             <button
+              type="button"
+              role="tab"
+              :aria-selected="appStore.activeTab === 'history'"
               class="tab-btn"
               :class="{ active: appStore.activeTab === 'history' }"
               @click="appStore.setTab('history')"
@@ -121,6 +166,9 @@ onMounted(() => {
               {{ t('history') }}
             </button>
             <button
+              type="button"
+              role="tab"
+              :aria-selected="appStore.activeTab === 'settings'"
               class="tab-btn"
               :class="{ active: appStore.activeTab === 'settings' }"
               @click="appStore.setTab('settings')"

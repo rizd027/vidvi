@@ -17,6 +17,9 @@ export const messages = {
     invalidInstagramUrl: 'Please provide a valid Instagram post, reel or video link.',
     invalidFacebookUrl: 'Please provide a valid Facebook video link.',
     invalidTwitterUrl: 'Please provide a valid Twitter/X post link.',
+    invalidPinterestUrl: 'Please provide a valid Pinterest pin link.',
+    invalidSoundcloudUrl: 'Please provide a valid SoundCloud track link.',
+    invalidRedditUrl: 'Please provide a valid Reddit post link.',
     fetchFailed: 'Failed to fetch media. Please try a different link.',
   },
   id: {
@@ -33,6 +36,9 @@ export const messages = {
     invalidInstagramUrl: 'Harap berikan tautan postingan, reel, atau video Instagram yang valid.',
     invalidFacebookUrl: 'Harap berikan tautan video Facebook yang valid.',
     invalidTwitterUrl: 'Harap berikan tautan postingan Twitter/X yang valid.',
+    invalidPinterestUrl: 'Harap berikan tautan pin Pinterest yang valid.',
+    invalidSoundcloudUrl: 'Harap berikan tautan lagu SoundCloud yang valid.',
+    invalidRedditUrl: 'Harap berikan tautan postingan Reddit yang valid.',
     fetchFailed: 'Gagal mengambil media. Silakan coba tautan lain.',
   }
 };
@@ -42,7 +48,7 @@ export const messages = {
 export async function resolveUrl(url) {
   try {
     const urlLower = url.toLowerCase();
-    const needsResolve = ['vt.tiktok.com', 'vm.tiktok.com', 'capcut.net', 'youtu.be', 'fb.watch', 'fb.me', 't.co', 'spotify.link', 'spoti.fi'].some(d => urlLower.includes(d));
+    const needsResolve = ['vt.tiktok.com', 'vm.tiktok.com', 'capcut.net', 'youtu.be', 'fb.watch', 'fb.me', 't.co', 'spotify.link', 'spoti.fi', 'pin.it', 'on.soundcloud.com', 'redd.it'].some(d => urlLower.includes(d));
     if (!needsResolve) return url;
 
     // HEAD request with 4s timeout — fast redirect follow
@@ -113,6 +119,21 @@ export function validateUrl(platform, url, lang = 'id') {
       if (!isTw) return t.invalidTwitterUrl;
       if (u.includes('t.co')) return null;
       if (!u.includes('/status/')) return t.invalidTwitterUrl;
+      return null;
+    }
+    case 'pinterest': {
+      const isPin = u.includes('pinterest.') || u.includes('pin.it');
+      if (!isPin) return t.invalidPinterestUrl;
+      return null;
+    }
+    case 'soundcloud': {
+      const isSc = u.includes('soundcloud.com') || u.includes('on.soundcloud.com');
+      if (!isSc) return t.invalidSoundcloudUrl;
+      return null;
+    }
+    case 'reddit': {
+      const isRd = u.includes('reddit.com') || u.includes('redd.it');
+      if (!isRd) return t.invalidRedditUrl;
       return null;
     }
     default:
